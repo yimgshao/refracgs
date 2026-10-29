@@ -10,8 +10,8 @@ import time
 import open3d as o3d
 
 from threedgrut.datasets.protocols import Batch
-from threedgrut.model.surface.base import BasicSurface
-from .utils import refract_rays, generate_mesh, get_embedder
+from threedgrut.model.surface.base import BasicSurface, SurfaceHit
+from .utils import generate_mesh, get_embedder
 from .utils import fast_intersect_and_normal, hit_extract, mesh_subdivide, sub_trace
 from .utils import compute_vertex_normals, phong_intersect_normal
 from water_tracer import WTracer
@@ -21,7 +21,6 @@ class HeightFieldSurface(BasicSurface):
     """ Height field water surface """   
     def __init__(self, conf: DictConfig, device='cuda'):
         super().__init__(conf, device=device)
-        self.eta = conf.surface.eta
         self.recursive_iter = conf.surface.recursive_iter
         self.render_mode = False
         self._hf_net = HFNetwork(conf).to(device)
@@ -36,7 +35,7 @@ class HeightFieldSurface(BasicSurface):
             self.vertices, self.triangles = self.vertices.to(self.device), self.triangles.to(self.device)
 
 
-    def forward(self, batch: Batch, iter: int) -> Batch:
+    def forward(self, batch: Batch, iter: int) -> SurfaceHit:
         """
         Calculate the refraction effect of light on the water surface and deflect the light.
 
@@ -49,7 +48,7 @@ class HeightFieldSurface(BasicSurface):
         rays_ori, rays_dir = batch.rays_ori, batch.rays_dir
 
         # recursive tracing
-        hit_i, hit_t, vertices, triangles = self.recursive_tracing(rays_ori, rays_dir, self.recursive_iter)
+        hit_i, hit_t, hit_mask, vertices, triangles = self.recursive_tracing(rays_ori, rays_dir, self.recursive_iter)
 
         # save hit points
         if False:
@@ -62,30 +61,32 @@ class HeightFieldSurface(BasicSurface):
 
         if not self.render_mode and iter < 7500:
             hit_vertices = vertices[triangles[hit_i]]  # (..., 3, 3)
-            refract_ori, hit_normal = fast_intersect_and_normal(rays_ori, rays_dir, hit_vertices)
+            hit_position, hit_normal = fast_intersect_and_normal(rays_ori, rays_dir, hit_vertices)
         else:
             if self.render_mode:
                 vertice_normals = self.normals
             else:
                 vertice_normals = compute_vertex_normals(vertices, triangles)
 
-            refract_ori, hit_normal = phong_intersect_normal(rays_ori, rays_dir, vertices, triangles, vertice_normals, hit_i)
+            hit_position, hit_normal = phong_intersect_normal(rays_ori, rays_dir, vertices, triangles, vertice_normals, hit_i)
 
-        refract_dir = refract_rays(rays_dir, hit_normal, self.eta)
-        refract_ori = torch.where(hit_t.unsqueeze(-1) > 0., refract_ori, rays_ori)
-        refract_dir = torch.where(hit_t.unsqueeze(-1) > 0., refract_dir, rays_dir)
-        batch.rays_ori, batch.rays_dir = refract_ori, refract_dir
-        return batch
+        return SurfaceHit(
+            hit_mask=hit_mask.unsqueeze(-1),
+            position=hit_position,
+            normal=hit_normal
+        )
 
     def recursive_tracing(self, rays_ori: torch.Tensor, rays_dir: torch.Tensor, iter=3):
         if self.render_mode or self.surface_path is not None:
             vertices, triangles = self.vertices, self.triangles
             hit_i, hit_t = self.wtracer.trace(rays_ori, rays_dir)
+            hit_mask = hit_t > 0.
             
         else:
             vertices, triangles = self.query_network(self.vertices, requires_grad=(iter==0)), self.triangles
             self.wtracer.build_bvh(vertices, triangles)
             hit_i, hit_t = self.wtracer.trace(rays_ori, rays_dir)
+            hit_mask = hit_t > 0.
             for i in range(iter):
                 # extract mesh
                 vertices, triangles, hit_i, hit_t = hit_extract(vertices, triangles, hit_i, hit_t)
@@ -103,7 +104,7 @@ class HeightFieldSurface(BasicSurface):
                 hit_i = hit_i * 4 + sub_hit_i
                 hit_t = sub_hit_t
 
-        return hit_i, hit_t, vertices, triangles
+        return hit_i, hit_t, hit_mask, vertices, triangles
 
     def query_network(self, vertices, requires_grad=True):
         xy = vertices[..., :2]

@@ -52,6 +52,7 @@ from threedgrut.utils.timer import CudaTimer
 
 from threedgrut.model.surface import camera_to_world
 from threedgrut.model.surface import BasicSurface, RefractFieldSurface
+from threedgrut.model.surface.utils import refract_rays
 
 class MixtureOfGaussians(torch.nn.Module, ExportableModel):
     """ """
@@ -200,6 +201,7 @@ class MixtureOfGaussians(torch.nn.Module, ExportableModel):
             raise ValueError(f"Unknown rendering method: {conf.render.method}")
         
         # Water Surface and Refraction Model
+        self.eta = conf.surface.eta
         if conf.surface.name == 'basic':
             self.surface = BasicSurface(conf)
         elif conf.surface.name == 'refract_field':
@@ -641,7 +643,41 @@ class MixtureOfGaussians(torch.nn.Module, ExportableModel):
 
         # Effect of refraction surface
         if not remove_surface:
-            batch_world = self.surface(batch_world, frame_id)
+            # Query geometry only.
+            surface_hit = self.surface(batch_world, frame_id)
+
+            # Use a finite placeholder normal for missed rays.
+            fallback_normal = torch.zeros_like(rays_dir_world)
+            fallback_normal[..., 2] = 1.0
+
+            normals = torch.where(
+                surface_hit.hit_mask,
+                surface_hit.normal,
+                fallback_normal,
+            )
+
+            refracted_dir = refract_rays(
+                rays_dir_world,
+                normals,
+                eta=self.eta,
+            )
+
+            # Preserve original rays wherever the surface was missed.
+            batch_world = Batch(
+                torch.where(
+                    surface_hit.hit_mask,
+                    surface_hit.position,
+                    rays_ori_world,
+                ),
+                torch.where(
+                    surface_hit.hit_mask,
+                    refracted_dir,
+                    rays_dir_world,
+                ),
+                batch.T_to_world,
+                batch.rgb_gt,
+                intrinsics=batch.intrinsics
+            )
 
         if not train:
             self.refrac_timer.end()
@@ -661,6 +697,13 @@ class MixtureOfGaussians(torch.nn.Module, ExportableModel):
         T_to_world: torch.Tensor  # [B, 4, 4] transformation matrix from the ray space to the world space
         remove_water: bool  # whether to eliminate the influence of water on rays during rendering
         """
+
+        # Not supported yet
+        raise NotImplementedError(
+            "MixtureOfGaussians.trace() is not implemented for the updated surface interface. "
+            "Use model(batch, ...) instead."
+        )
+
         if T_to_world is not None:
             # Transform batch from camera space to world space
             rays_o, rays_d = camera_to_world(rays_o, rays_d, T_to_world)
