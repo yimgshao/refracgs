@@ -15,7 +15,7 @@
 
 # --- Modification Notice ---
 # Modified by Yiming Shao
-# Description: Add viser viewer for training, code was found on https://github.com/nv-tlabs/3dgrut/pull/135/files
+# Description: Add viser viewer for visualization
 
 import os
 from collections import defaultdict
@@ -48,13 +48,13 @@ from threedgrut.model.model import MixtureOfGaussians
 from threedgrut.render import Renderer
 from threedgrut.strategy.base import BaseStrategy
 from threedgrut.utils.gui import GUI
-from threedgrut.utils.viser_gui_util import ViserGUI
 from threedgrut.utils.logger import logger
 from threedgrut.utils.timer import CudaTimer
 from threedgrut.utils.misc import jet_map, create_summary_writer, check_step_condition
 from threedgrut.optimizers import SelectiveAdam
 
 from threedgrut.utils import loss_utils, transforms, vis_utils
+from threedgrut.viewer import ViserViewer, make_viewer_batch
 
 class Trainer3DGRUT:
     """Trainer for paper: "3D Gaussian Ray Tracing: Fast Tracing of Particle Scenes" """
@@ -145,6 +145,9 @@ class Trainer3DGRUT:
         self.setup_training(conf, self.model, self.train_dataset)
         self.init_experiments_tracking(conf)
         self.init_gui(conf, self.model, self.train_dataset, self.val_dataset, self.scene_bbox)
+
+        # Online viewer
+        self.init_viewer(conf)
 
     def init_dataloaders(self, conf: DictConfig):
         from threedgrut.datasets.utils import configure_dataloader_for_platform
@@ -295,10 +298,30 @@ class Trainer3DGRUT:
     ):
         gui = None
         if conf.with_gui:
+            logger.warning(
+                "The Polyscope GUI is deprecated. "
+                "Please use ViserViewer instead by setting "
+                "'with_gui=false' and 'viewer.enabled=true'."
+            )
             gui = GUI(conf, model, train_dataset, val_dataset, scene_bbox)
-        elif conf.with_viser_gui:
-            gui = ViserGUI(conf, model, train_dataset, val_dataset, scene_bbox)
         self.gui = gui
+
+    def init_viewer(self, conf: DictConfig) -> None:
+        self.viewer = None
+
+        if not conf.viewer.enabled:
+            return
+
+        self.viewer = ViserViewer(
+            host=conf.viewer.host,
+            port=conf.viewer.port,
+            default_fps=conf.viewer.default_fps,
+            default_height=conf.viewer.default_height,
+            default_jpeg_quality=(
+                conf.viewer.default_jpeg_quality
+            ),
+            max_width=conf.viewer.max_width,
+        )
 
     def init_metrics(self):
         self.criterions = Dict(
@@ -719,19 +742,6 @@ class Trainer3DGRUT:
             if ps.window_requests_close():
                 logger.warning("Terminating training from GUI window is not supported. Please terminate it from the terminal.")
     
-    def render_gui_viser(self, scene_updated):
-        """Render & refresh a single frame for the viser gui"""
-        gui = self.gui
-        if gui is not None:
-            if gui.live_update:
-                # update render view
-                if scene_updated or self.model.positions.requires_grad:
-                    gui.update_point_cloud()
-                for client in gui.server.get_clients().values():
-                    gui.update_render_view(client, force=True)
-                while not gui.viz_do_train:
-                    time.sleep(0.0001)
-
     @torch.cuda.nvtx.range(f"run_train_pass")
     def run_train_pass(self, conf: DictConfig):
         """Runs a single train epoch over the dataset."""
@@ -871,11 +881,13 @@ class Trainer3DGRUT:
                 self.save_checkpoint()
 
         with torch.cuda.nvtx.range(f"train_{global_step-1}_update_gui"):
-            #self.render_gui(scene_updated)  # Updating the GUI
-            if self.conf.with_viser_gui:
-                self.render_gui_viser(scene_updated)
-            elif self.conf.with_gui:
+            if self.conf.with_gui:
                 self.render_gui(scene_updated)
+        
+        with torch.cuda.nvtx.range(
+            f"train_{global_step-1}_viewer"
+        ):
+            self.render_viewer_once()
 
     @torch.cuda.nvtx.range(f"run_validation_pass")
     @torch.no_grad()
@@ -995,8 +1007,70 @@ class Trainer3DGRUT:
         self.on_training_end()
         logger.info(f"🥳 Training Complete.")
 
+        if self.viewer is not None and self.conf.viewer.keep_alive_after_training:
+            self.run_viewer_after_training()
+
         # Updating the GUI
         if self.gui is not None:
             self.gui.training_done = True
             logger.info(f"🎨 GUI Blocking... Terminate GUI to Stop.")
             self.gui.block_in_rendering_loop(fps=60)
+
+    @torch.no_grad()
+    def render_viewer_once(self) -> None:
+        """
+        Render one frame if viser viewer is enabled
+        """
+        if self.viewer is None:
+            return
+
+        request = self.viewer.try_make_render_request()
+        if request is None:
+            return
+
+        viewer_batch = make_viewer_batch(
+            request=request,
+            device=self.device,
+        )
+
+        outputs = self.model(
+            viewer_batch,
+            train=False,
+            frame_id=self.global_step - 1,
+        )
+
+        image = (
+            outputs["pred_rgb"][0]
+            .detach()
+            .clamp(0.0, 1.0)
+            .mul(255.0)
+            .to(torch.uint8)
+            .contiguous()
+            .cpu()
+            .numpy()
+        )
+
+        self.viewer.publish_frame(
+            request=request,
+            image=image,
+        )
+
+    @torch.no_grad()
+    def run_viewer_after_training(self) -> None:
+        if self.viewer is None:
+            return
+
+        logger.info("Preparing Viewer inference mode...")
+
+        if not self.conf.test_last:
+            self.model.build_acc()
+        self.model.surface.switch_to_render_mode()
+
+        logger.info(
+            "Viewer ready in inference mode. "
+            "Press Ctrl+C to exit."
+        )
+
+        while True:
+            self.render_viewer_once()
+            time.sleep(0.01)

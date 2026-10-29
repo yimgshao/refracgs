@@ -133,7 +133,9 @@ class HeightFieldSurface(BasicSurface):
         return new_vertices, new_triangles
     
     def switch_to_render_mode(self):
-        self.render_mode = True
+        if self.render_mode:
+            return
+        
         if self.surface_path is None:
             self.vertices, self.triangles = generate_mesh(self.conf.surface.bounds, self.conf.surface.step / 2**self.recursive_iter)
             self.vertices, self.triangles = self.vertices.to(self.device), self.triangles.to(self.device)
@@ -143,6 +145,7 @@ class HeightFieldSurface(BasicSurface):
 
         self.normals = compute_vertex_normals(self.vertices, self.triangles)
         self.wtracer.build_bvh(self.vertices, self.triangles)
+        self.render_mode = True
 
     def save_geometry(self, path):
         vertices, triangles = self.query_network(self.vertices), self.triangles

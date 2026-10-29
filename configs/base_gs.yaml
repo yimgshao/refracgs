@@ -9,8 +9,8 @@ experiment_name: ""
 resume: ""
 out_dir: "./runs"
 n_iterations: 30000
+# Deprecated: use with_gui=false and viewer.enabled=true instead.
 with_gui: false
-with_viser_gui: false
 gui_update_from_device: true
 val_frequency: 5000
 num_workers: 24
@@ -25,6 +25,16 @@ log_validate_image: false
 training_mode: "normal"
 
 enable_frame_timings: false
+
+viewer:
+  enabled: true
+  host: "127.0.0.1"
+  port: 8080
+  default_fps: 10
+  default_height: 512
+  default_jpeg_quality: 70
+  max_width: 1920
+  keep_alive_after_training: true
 
 enable_writer: true
 writer:

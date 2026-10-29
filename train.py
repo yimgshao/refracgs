@@ -74,7 +74,13 @@ def main(conf: DictConfig) -> None:
     torch.set_float32_matmul_precision('high')
 
     trainer = Trainer3DGRUT(conf)
-    trainer.run_training()
+    try:
+        trainer.run_training()
+    except KeyboardInterrupt:
+        logger.info("Stopped by user.")
+    finally:
+        if trainer.viewer is not None:
+            trainer.viewer.stop()
 
 
 if __name__ == "__main__":
