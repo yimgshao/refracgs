@@ -22,7 +22,7 @@
 import gzip
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import msgpack
 import numpy as np
@@ -49,9 +49,11 @@ from threedgrut.utils.misc import (
 from threedgrut.utils.render import RGB2SH
 from threedgrut.optimizers import SelectiveAdam
 from threedgrut.utils.timer import CudaTimer
+from threedgrut.utils.vis_utils import blinn_phong_shading, normal_shading, point_light_position
 
 from threedgrut.model.surface import camera_to_world
 from threedgrut.model.surface import BasicSurface, RefractFieldSurface
+from threedgrut.model.surface.base import SurfaceHit
 from threedgrut.model.surface.utils import refract_rays
 
 class MixtureOfGaussians(torch.nn.Module, ExportableModel):
@@ -624,15 +626,57 @@ class MixtureOfGaussians(torch.nn.Module, ExportableModel):
         self.features_albedo.requires_grad = requires
         self.features_specular.requires_grad = requires
 
-    def forward(self, batch: Batch, train=False, frame_id=0, remove_surface=False) -> dict[str, torch.Tensor]:
+    def _shade_surface(
+        self,
+        hit: SurfaceHit,
+        ray_directions: torch.Tensor,
+        mode: Literal["mesh", "normals"],
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        valid_hit = (
+            hit.hit_mask
+            & torch.isfinite(hit.position).all(dim=-1, keepdim=True)
+            & torch.isfinite(hit.normal).all(dim=-1, keepdim=True)
+            & (torch.linalg.vector_norm(hit.normal, dim=-1, keepdim=True) > 1e-12)
+        )
+        normal = torch.where(valid_hit, hit.normal, 0.0)
+        if mode == "normals":
+            return valid_hit, normal_shading(normal)
+        else:
+            surface_conf = self.conf.surface
+            light_xyz = point_light_position(
+                position_ratios=(0.35, 0.25, 0.75),
+                bounds=surface_conf.get("bounds"),
+                surface_height=surface_conf.get("init_depth", 0.0),
+            )
+
+            position = torch.where(valid_hit, hit.position, 0.0)
+            light_position = position.new_tensor(light_xyz)
+            return valid_hit, blinn_phong_shading(normal, position, light_position, -ray_directions)
+
+    def forward(
+        self,
+        batch: Batch,
+        train=False,
+        frame_id=0,
+        remove_surface=False,
+        *,
+        surface_visualization: Literal["mesh", "normals"] | None = None,
+    ) -> dict[str, torch.Tensor]:
         """
         Args:
             batch: a Batch structure containing the input data
             train: a boolean indicating whether the model is in training mode
             frame_id: an integer indicating the frame id (default is 0)
+            remove_surface: bypass the water surface
+            surface_visualization: shade surface hits in mesh or normal colors
         Returns:
             A dictionary containing the output of the model
         """
+        if surface_visualization not in (None, "mesh", "normals"):
+            raise ValueError(f"Unknown surface visualization: {surface_visualization}")
+        if remove_surface and surface_visualization is not None:
+            raise ValueError("Surface visualization requires the water surface.")
+
         # Transform batch from camera space to world space
         rays_ori_world, rays_dir_world = camera_to_world(batch.rays_ori, batch.rays_dir, batch.T_to_world)
         batch_world = Batch(rays_ori_world, rays_dir_world, batch.T_to_world, batch.rgb_gt, intrinsics=batch.intrinsics)
@@ -641,11 +685,12 @@ class MixtureOfGaussians(torch.nn.Module, ExportableModel):
         if not train:
             self.refrac_timer.start()
 
-        # Effect of refraction surface
         if not remove_surface:
-            # Query geometry only.
             surface_hit = self.surface(batch_world, frame_id)
 
+        if surface_visualization is not None:
+            valid_hit, surface_rgb = self._shade_surface(surface_hit, rays_dir_world, surface_visualization)
+        elif not remove_surface:
             # Use a finite placeholder normal for missed rays.
             fallback_normal = torch.zeros_like(rays_dir_world)
             fallback_normal[..., 2] = 1.0
@@ -685,6 +730,8 @@ class MixtureOfGaussians(torch.nn.Module, ExportableModel):
 
         # Gaussian tracing
         render_pkg = self.renderer.render(self, batch_world, train, frame_id)
+        if surface_visualization is not None:
+            render_pkg["pred_rgb"] = torch.where(valid_hit, surface_rgb, render_pkg["pred_rgb"])
         render_pkg["refrac_time_ms"] = refrac_time
         return render_pkg
 

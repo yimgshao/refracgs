@@ -4,7 +4,7 @@ import math
 import threading
 import time
 from dataclasses import dataclass
-from typing import Optional
+from typing import Literal, Optional
 
 import numpy as np
 import viser
@@ -38,6 +38,8 @@ class RenderRequest:
     width: int
     height: int
     jpeg_quality: int
+    remove_surface: bool = False
+    surface_visualization: Literal["mesh", "normals"] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +154,11 @@ class ViserViewer:
                     "Live rendering",
                     initial_value=True,
                 )
+            )
+            self.view_mode_dropdown = self.server.gui.add_dropdown(
+                "View mode",
+                options=("With water", "Without water", "Water mesh", "Water normals"),
+                initial_value="With water",
             )
 
             self.render_fps_slider = self.server.gui.add_slider(
@@ -302,13 +309,19 @@ class ViserViewer:
             width = self._max_width
             height = max(1, int(round(height * scale)))
 
+        mode = self.view_mode_dropdown.value
+        surface_visualization = {
+            "Water mesh": "mesh",
+            "Water normals": "normals",
+        }.get(mode)
+
         return RenderRequest(
             camera=camera,
             width=width,
             height=height,
-            jpeg_quality=int(
-                self.jpeg_quality_slider.value
-            ),
+            jpeg_quality=int(self.jpeg_quality_slider.value),
+            remove_surface=mode == "Without water",
+            surface_visualization=surface_visualization,
         )
 
     def publish_frame(

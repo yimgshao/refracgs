@@ -1037,6 +1037,8 @@ class Trainer3DGRUT:
             viewer_batch,
             train=False,
             frame_id=self.global_step - 1,
+            remove_surface=request.remove_surface,
+            surface_visualization=request.surface_visualization,
         )
 
         image = (
