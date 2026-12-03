@@ -214,8 +214,7 @@ class MixtureOfGaussians(torch.nn.Module, ExportableModel):
         else:
             raise ValueError(f"Unknown surface name: {conf.surface.name}")
         
-        # record refraction time
-        self.refrac_timer = CudaTimer()
+        self.refrac_timer: CudaTimer | None = None
 
     @torch.no_grad()
     def build_acc(self, rebuild=True):
@@ -661,6 +660,7 @@ class MixtureOfGaussians(torch.nn.Module, ExportableModel):
         remove_surface=False,
         *,
         surface_visualization: Literal["mesh", "normals"] | None = None,
+        measure_timing: bool = False,
     ) -> dict[str, torch.Tensor]:
         """
         Args:
@@ -669,6 +669,7 @@ class MixtureOfGaussians(torch.nn.Module, ExportableModel):
             frame_id: an integer indicating the frame id (default is 0)
             remove_surface: bypass the water surface
             surface_visualization: shade surface hits in mesh or normal colors
+            measure_timing: collect offline rendering timings for this frame
         Returns:
             A dictionary containing the output of the model
         """
@@ -681,9 +682,12 @@ class MixtureOfGaussians(torch.nn.Module, ExportableModel):
         rays_ori_world, rays_dir_world = camera_to_world(batch.rays_ori, batch.rays_dir, batch.T_to_world)
         batch_world = Batch(rays_ori_world, rays_dir_world, batch.T_to_world, batch.rgb_gt, intrinsics=batch.intrinsics)
 
-        refrac_time = -1
-        if not train:
-            self.refrac_timer.start()
+        refrac_timer = None
+        if measure_timing and not remove_surface and surface_visualization is None:
+            if self.refrac_timer is None:
+                self.refrac_timer = CudaTimer()
+            refrac_timer = self.refrac_timer
+            refrac_timer.start()
 
         if not remove_surface:
             surface_hit = self.surface(batch_world, frame_id)
@@ -724,15 +728,17 @@ class MixtureOfGaussians(torch.nn.Module, ExportableModel):
                 intrinsics=batch.intrinsics
             )
 
-        if not train:
-            self.refrac_timer.end()
-            refrac_time = self.refrac_timer.timing()
+        if refrac_timer is not None:
+            refrac_timer.end()
 
         # Gaussian tracing
-        render_pkg = self.renderer.render(self, batch_world, train, frame_id)
+        if measure_timing and isinstance(self.renderer, threedgrt_tracer.Tracer):
+            render_pkg = self.renderer.render(self, batch_world, train, frame_id, measure_timing=True)
+        else:
+            render_pkg = self.renderer.render(self, batch_world, train, frame_id)
         if surface_visualization is not None:
             render_pkg["pred_rgb"] = torch.where(valid_hit, surface_rgb, render_pkg["pred_rgb"])
-        render_pkg["refrac_time_ms"] = refrac_time
+        render_pkg["refrac_time_ms"] = refrac_timer.timing() if refrac_timer is not None else -1
         return render_pkg
 
     def trace(self, rays_o, rays_d, T_to_world=None, remove_water=False):

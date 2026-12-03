@@ -17,8 +17,8 @@ n_iterations: 15000
 
 surface:
   init_depth: -6.5 
-  bounds: [-4, 4, -4, 4]
-  step: 0.04
+  bounds: [-3, 3, -3, 3]
+  step: 0.03
   recursive_iter: 2
 
 initialization:

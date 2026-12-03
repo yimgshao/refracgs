@@ -41,7 +41,18 @@ from threedgrut.utils import vis_utils
 
 class Renderer:
     def __init__(
-        self, model, conf, global_step, out_dir, path="", save_gt=True, writer=None, compute_extra_metrics=True, mode='test'
+        self,
+        model,
+        conf,
+        global_step,
+        out_dir,
+        path="",
+        save_gt=True,
+        writer=None,
+        compute_extra_metrics=True,
+        mode="test",
+        *,
+        measure_timing: bool = False,
     ) -> None:
 
         if path:  # Replace the path to the test data
@@ -55,6 +66,7 @@ class Renderer:
         self.global_step = global_step
         self.writer = writer
         self.compute_extra_metrics = compute_extra_metrics
+        self.measure_timing = measure_timing
 
         if mode == 'train' or mode == 'mesh':
             self.dataset, self.dataloader = self.create_train_dataloader(conf)
@@ -108,7 +120,18 @@ class Renderer:
 
     @classmethod
     def from_checkpoint(
-        cls, checkpoint_path, out_dir, path="", save_gt=True, writer=None, model=None, computes_extra_metrics=True, mode='test', surface=None
+        cls,
+        checkpoint_path,
+        out_dir,
+        path="",
+        save_gt=True,
+        writer=None,
+        model=None,
+        computes_extra_metrics=True,
+        mode="test",
+        surface=None,
+        *,
+        measure_timing: bool = False,
     ):
         """Loads checkpoint for test path.
         If path is stated, it will override the test path in checkpoint.
@@ -123,7 +146,7 @@ class Renderer:
         if conf["render"]["method"] == "3dgrt":
             conf["render"]["particle_kernel_density_clamping"] = True
             # conf["render"]["min_transmittance"] = 0.03
-        conf["render"]["enable_kernel_timings"] = True
+        conf["render"]["enable_kernel_timings"] = measure_timing and mode not in ("air", "mesh")
 
         object_name = Path(conf.path).stem
         experiment_name = conf["experiment_name"]
@@ -132,8 +155,7 @@ class Renderer:
         if model is None:
             # Initialize the model and the optix context
             model = MixtureOfGaussians(conf)
-            # Initialize the parameters from checkpoint
-            model.init_from_checkpoint(checkpoint)
+            model.init_from_checkpoint(checkpoint, setup_optimizer=False)
         model.build_acc()
         model.surface.surface_path = surface
 
@@ -146,7 +168,8 @@ class Renderer:
             save_gt=save_gt,
             writer=writer,
             compute_extra_metrics=computes_extra_metrics,
-            mode=mode
+            mode=mode,
+            measure_timing=measure_timing,
         )
 
     @classmethod
@@ -214,6 +237,7 @@ class Renderer:
         ssim = []
         lpips = []
         inference_time = []
+        inference_timer = CudaTimer() if self.measure_timing else None
         test_images = []
 
         best_psnr = -1.0
@@ -236,10 +260,11 @@ class Renderer:
                 _ = self.model(gpu_batch)
 
             # Compute the outputs of a single batch
-            inference_timer = CudaTimer()
-            inference_timer.start()
-            outputs = self.model(gpu_batch)
-            inference_timer.end()
+            if inference_timer is not None:
+                inference_timer.start()
+            outputs = self.model(gpu_batch, measure_timing=self.measure_timing)
+            if inference_timer is not None:
+                inference_timer.end()
             outputs_air = self.model(gpu_batch, remove_surface=True)
 
             pred_rgb_full = outputs["pred_rgb"]
@@ -314,10 +339,10 @@ class Renderer:
                 ).item()
             )
 
-            # Record the time
-            print("refraction time: ", outputs["refrac_time_ms"])
-            inference_time.append(inference_timer.timing())
-            print("full inference time:", inference_time[-1])
+            if inference_timer is not None:
+                print("refraction time: ", outputs["refrac_time_ms"])
+                inference_time.append(inference_timer.timing())
+                print("full inference time:", inference_time[-1])
 
             logger.log_progress(task_name="Rendering", advance=1, iteration=f"{str(iteration)}", psnr=psnr[-1])
 
@@ -327,7 +352,7 @@ class Renderer:
         mean_ssim = np.mean(ssim)
         mean_lpips = np.mean(lpips)
         std_psnr = np.std(psnr)
-        mean_inference_time = np.mean(inference_time)
+        mean_inference_time = np.mean(inference_time) if inference_time else None
 
         table = dict(
             mean_psnr=mean_psnr,
@@ -336,8 +361,8 @@ class Renderer:
             std_psnr=std_psnr,
         )
 
-        if self.conf.render.enable_kernel_timings:
-            table["mean_inference_time"] = f"{'{:.2f}'.format(mean_inference_time)}" + " ms/frame"
+        if mean_inference_time is not None:
+            table["mean_inference_time"] = f"{mean_inference_time:.2f} ms/frame"
 
         logger.log_table(f"⭐ Test Metrics - Step {self.global_step}", record=table)
 
@@ -406,6 +431,7 @@ class Renderer:
         ssim = []
         lpips = []
         inference_time = []
+        inference_timer = CudaTimer() if self.measure_timing else None
         test_images = []
 
         best_psnr = -1.0
@@ -425,10 +451,15 @@ class Renderer:
 
             # The first iter is much slower, which will cause inaccurate timing
             if iteration == 0:
-                _ = self.model(gpu_batch)
+                _ = self.model(gpu_batch, remove_surface=True)
 
             # Compute the outputs of a single batch
+            if inference_timer is not None:
+                inference_timer.start()
             outputs = self.model(gpu_batch, remove_surface=True)
+            if inference_timer is not None:
+                inference_timer.end()
+                inference_time.append(inference_timer.timing())
 
             pred_rgb_full = outputs["pred_rgb"]
             pred_depth_full = outputs["pred_dist"].expand(-1, -1, -1, 3)
@@ -500,7 +531,7 @@ class Renderer:
         mean_ssim = np.mean(ssim)
         mean_lpips = np.mean(lpips)
         std_psnr = np.std(psnr)
-        mean_inference_time = np.mean(inference_time)
+        mean_inference_time = np.mean(inference_time) if inference_time else None
 
         table = dict(
             mean_psnr=mean_psnr,
@@ -508,6 +539,9 @@ class Renderer:
             mean_lpips=mean_lpips,
             std_psnr=std_psnr,
         )
+
+        if mean_inference_time is not None:
+            table["mean_inference_time"] = f"{mean_inference_time:.2f} ms/frame"
 
         logger.log_table(f"⭐ Test Metrics - Step {self.global_step}", record=table)
 
