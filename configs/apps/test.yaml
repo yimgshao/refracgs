@@ -20,6 +20,7 @@ surface:
   bounds: [-3, 3, -3, 3]
   step: 0.03
   recursive_iter: 2
+  dynamic: true
 
 initialization:
   num_gaussians: 20_000

@@ -231,7 +231,13 @@ class Renderer:
         # save water surface geometry
         output_path_surface = os.path.join(self.out_dir, f"ours_{int(self.global_step)}", "surface")
         os.makedirs(output_path_surface, exist_ok=True)
-        self.model.surface.save_geometry(os.path.join(output_path_surface, 'water_surface.ply'))
+        surface = self.model.surface
+        dynamic_surface = getattr(surface, "dynamic", False)
+        surface_output = os.path.join(output_path_surface, "water_surface.ply")
+        if not dynamic_surface:
+            surface.save_geometry(surface_output)
+        # else:
+        #     surface.save_geometry(surface_output, 0.0)
 
         psnr = []
         ssim = []

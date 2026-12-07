@@ -26,11 +26,13 @@ def make(name: str, config, ray_jitter):
                 split="train",
                 bg_color=config.model.background.color,
                 ray_jitter=ray_jitter,
+                require_time=config.surface.get("dynamic", False)
             )
             val_dataset = NeRFDataset(
                 config.path,
                 split="val",
                 bg_color=config.model.background.color,
+                require_time=config.surface.get("dynamic", False)
             )
         case "colmap":
             train_dataset = ColmapDataset(
@@ -75,6 +77,7 @@ def make_train(name: str, config):
                 config.path,
                 split="train",
                 bg_color=config.model.background.color,
+                require_time=config.surface.get("dynamic", False)
             )
         case "colmap":
             dataset = ColmapDataset(
@@ -104,6 +107,7 @@ def make_test(name: str, config):
                 config.path,
                 split="test",
                 bg_color=config.model.background.color,
+                require_time=config.surface.get("dynamic", False)
             )
         case "colmap":
             dataset = ColmapDataset(
