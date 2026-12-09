@@ -27,8 +27,9 @@ surface:
   network:
     final_dim_init: 0.1
     multires: 6  # best is 6 and 8
+    time_multires: 6
     internal_dims: 256
-    hidden: 8
+    hidden: 6
   dynamic: true
 
 initialization:

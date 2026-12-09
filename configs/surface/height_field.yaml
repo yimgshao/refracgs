@@ -11,6 +11,7 @@ network:
   internal_dims: 256
   hidden: 6
   multires: 6
+  time_multires: 0
   activation: relu
   final_dim_init: 0.1
   implemention: nerf  # nerf or tcnn

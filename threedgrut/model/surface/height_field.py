@@ -204,6 +204,7 @@ class HFNetwork(torch.nn.Module):
         super().__init__()
         self.init_depth = conf.surface.init_depth
         self.dynamic = conf.surface.get("dynamic", False)
+        self.time_embed_fn = None
 
         input_dims = 2
         output_dims = 1
@@ -219,7 +220,11 @@ class HFNetwork(torch.nn.Module):
             input_dims = input_ch
 
         if self.dynamic:
-            input_dims += 1
+            time_multires = conf.surface.network.get("time_multires", 0)
+            time_input_ch = 1
+            if time_multires > 0:
+                self.time_embed_fn, time_input_ch = get_embedder(time_multires, input_dims=1)
+            input_dims += time_input_ch
 
         net = (torch.nn.Linear(input_dims, internal_dims, bias=False), torch.nn.LeakyReLU())
         for i in range(hidden-1):
@@ -235,8 +240,10 @@ class HFNetwork(torch.nn.Module):
         if self.dynamic:
             if time is None:
                 raise ValueError("Dynamic height field requires capture time")
-            time_feature = time.to(device=p.device, dtype=p.dtype)
-            time_feature = time_feature.reshape(1).expand(*p.shape[:-1], 1)
+            time_feature = time.to(device=p.device, dtype=p.dtype).reshape(1)
+            if self.time_embed_fn is not None:
+                time_feature = self.time_embed_fn(time_feature)
+            time_feature = time_feature.expand(*p.shape[:-1], time_feature.shape[-1])
             p = torch.cat((p, time_feature), dim=-1)
         return self.net(p) + self.init_depth
 
