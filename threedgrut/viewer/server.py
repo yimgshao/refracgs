@@ -40,6 +40,7 @@ class RenderRequest:
     jpeg_quality: int
     remove_surface: bool = False
     surface_visualization: Literal["mesh", "normals"] | None = None
+    capture_time: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,12 +114,17 @@ class ViserViewer:
         default_height: int = 512,
         default_jpeg_quality: int = 70,
         max_width: int = 1920,
+        dynamic_surface: bool = False,
     ) -> None:
         self._lock = threading.Lock()
 
         self._latest_camera: Optional[CameraSnapshot] = None
 
         self._next_render_at = 0.0
+
+        self._dynamic_surface = dynamic_surface
+        self._capture_time = 0.0
+        self._last_playback_at: float | None = None
 
         self._max_width = max(1, int(max_width))
 
@@ -185,7 +191,38 @@ class ViserViewer:
                 initial_value=default_jpeg_quality,
             )
 
+        if self._dynamic_surface:
+            with self.server.gui.add_folder("Dynamic water"):
+                self.playback_checkbox = self.server.gui.add_checkbox(
+                    "Play", initial_value=False
+                )
+                self.capture_time_slider = self.server.gui.add_slider(
+                    "Time", min=0.0, max=1.0, step=0.001, initial_value=0.0
+                )
+                self.loop_duration_slider = self.server.gui.add_slider(
+                    "Seconds per loop", min=0.5, max=30.0, step=0.5, initial_value=5.0
+                )
+
     def _install_callbacks(self) -> None:
+        if self._dynamic_surface:
+            @self.capture_time_slider.on_update
+            def on_capture_time_update(event):
+                if event.client is None:
+                    return
+                with self._lock:
+                    self._capture_time = float(event.target.value)
+                    self.playback_checkbox.value = False
+                    self._last_playback_at = None
+                    self._next_render_at = 0.0
+
+            @self.playback_checkbox.on_update
+            def on_playback_update(event):
+                if event.client is None:
+                    return
+                with self._lock:
+                    self._last_playback_at = None
+                    self._next_render_at = 0.0
+
         @self.server.on_client_connect
         def on_client_connect(
             client: viser.ClientHandle,
@@ -219,6 +256,7 @@ class ViserViewer:
                     and self._latest_camera.client_id == client.client_id
                 ):
                     self._latest_camera = None
+                    self._last_playback_at = None
 
             logger.info(
                 "Viser client disconnected: "
@@ -270,6 +308,8 @@ class ViserViewer:
         self,
     ) -> Optional[RenderRequest]:
         if not self.live_render_checkbox.value:
+            with self._lock:
+                self._last_playback_at = None
             return None
 
         now = time.monotonic()
@@ -309,6 +349,16 @@ class ViserViewer:
             width = self._max_width
             height = max(1, int(round(height * scale)))
 
+        with self._lock:
+            if self._dynamic_surface and self.playback_checkbox.value:
+                if self._last_playback_at is not None:
+                    elapsed = now - self._last_playback_at
+                    duration = float(self.loop_duration_slider.value)
+                    self._capture_time = (self._capture_time + elapsed / duration) % 1.0
+                self._last_playback_at = now
+                self.capture_time_slider.value = self._capture_time
+            capture_time = self._capture_time
+
         mode = self.view_mode_dropdown.value
         surface_visualization = {
             "Water mesh": "mesh",
@@ -322,6 +372,7 @@ class ViserViewer:
             jpeg_quality=int(self.jpeg_quality_slider.value),
             remove_surface=mode == "Without water",
             surface_visualization=surface_visualization,
+            capture_time=capture_time,
         )
 
     def publish_frame(

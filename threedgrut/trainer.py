@@ -321,6 +321,7 @@ class Trainer3DGRUT:
                 conf.viewer.default_jpeg_quality
             ),
             max_width=conf.viewer.max_width,
+            dynamic_surface=getattr(self.model.surface, "dynamic", False),
         )
 
     def init_metrics(self):
@@ -1031,6 +1032,7 @@ class Trainer3DGRUT:
         viewer_batch = make_viewer_batch(
             request=request,
             device=self.device,
+            capture_time=request.capture_time,
         )
 
         outputs = self.model(

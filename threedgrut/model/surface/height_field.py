@@ -189,7 +189,8 @@ class HeightFieldSurface(BasicSurface):
         mesh = o3d.geometry.TriangleMesh()
         mesh.vertices = o3d.utility.Vector3dVector(vertices.detach().cpu().numpy())
         mesh.triangles = o3d.utility.Vector3iVector(triangles.detach().cpu().numpy())
-        o3d.io.write_triangle_mesh(path, mesh)
+        if not o3d.io.write_triangle_mesh(str(path), mesh):
+            raise OSError(f"Failed to write water surface mesh: {path}")
 
     def load_geometry(self, path):
         mesh = o3d.io.read_triangle_mesh(path)
