@@ -3,8 +3,12 @@ from __future__ import annotations
 import math
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Literal, Optional
+from pathlib import Path
+from queue import Empty, Full, Queue
+from tempfile import TemporaryDirectory
+from typing import Callable, Iterator, Literal, Optional
 
 import numpy as np
 import viser
@@ -40,6 +44,14 @@ class RenderRequest:
     jpeg_quality: int
     remove_surface: bool = False
     surface_visualization: Literal["mesh", "normals"] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class WaterCommand:
+    kind: Literal["download", "upload", "reset"]
+    client_id: int | None = None
+    filename: str = ""
+    content: bytes = b""
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +133,9 @@ class ViserViewer:
         self._next_render_at = 0.0
 
         self._max_width = max(1, int(max_width))
+        self._water_commands: Queue[WaterCommand] = Queue(maxsize=2)
+        self._trained_water_ply: bytes | None = None
+        self._water_status: viser.GuiTextHandle | None = None
 
         self.server = viser.ViserServer(
             host=host,
@@ -184,6 +199,68 @@ class ViserViewer:
                 step=5,
                 initial_value=default_jpeg_quality,
             )
+
+    def enable_water_editor(self, save_geometry: Callable[[str], None]) -> None:
+        with TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "water_surface_trained.ply"
+            save_geometry(str(path))
+            self._trained_water_ply = path.read_bytes()
+
+        with self.server.gui.add_folder("Water surface"):
+            download = self.server.gui.add_button("Download trained water PLY")
+            upload = self.server.gui.add_upload_button("Upload water PLY")
+            reset = self.server.gui.add_button("Reset to trained surface")
+            self._water_status = self.server.gui.add_text(
+                "Status", initial_value="Using trained water surface", disabled=True
+            )
+
+        @download.on_click
+        def on_download(event: viser.GuiEvent) -> None:
+            self._enqueue_water_command(WaterCommand("download", client_id=event.client_id))
+
+        @upload.on_upload
+        async def on_upload(event: viser.GuiEvent) -> None:
+            uploaded = event.target.value
+            self._enqueue_water_command(
+                WaterCommand("upload", filename=uploaded.name, content=uploaded.content)
+            )
+
+        @reset.on_click
+        def on_reset(event: viser.GuiEvent) -> None:
+            self._enqueue_water_command(WaterCommand("reset"))
+
+    @contextmanager
+    def uploaded_water_path(self, content: bytes) -> Iterator[str]:
+        with TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "water_surface.ply"
+            path.write_bytes(content)
+            yield str(path)
+
+    def _enqueue_water_command(self, command: WaterCommand) -> None:
+        try:
+            self._water_commands.put_nowait(command)
+        except Full:
+            self.set_water_status("Water editor is busy. Try again.")
+
+    def pop_water_command(self) -> WaterCommand | None:
+        try:
+            return self._water_commands.get_nowait()
+        except Empty:
+            return None
+
+    def send_trained_water_ply(self, client_id: int | None) -> None:
+        if client_id is None or self._trained_water_ply is None:
+            return
+        client = self.server.get_clients().get(client_id)
+        if client is not None:
+            client.send_file_download("water_surface_trained.ply", self._trained_water_ply)
+
+    def set_water_status(self, message: str, *, refresh: bool = False) -> None:
+        if self._water_status is not None:
+            self._water_status.value = message
+        if refresh:
+            with self._lock:
+                self._next_render_at = 0.0
 
     def _install_callbacks(self) -> None:
         @self.server.on_client_connect

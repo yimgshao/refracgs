@@ -133,19 +133,34 @@ class HeightFieldSurface(BasicSurface):
 
         return new_vertices, new_triangles
     
+    @torch.no_grad()
+    def make_trained_mesh(self) -> Tuple[torch.Tensor, torch.Tensor]:
+        step = self.conf.surface.step / 2**self.recursive_iter
+        vertices, triangles = generate_mesh(self.conf.surface.bounds, step)
+        vertices = self.query_network(vertices.to(self.device), requires_grad=False)
+        return vertices, triangles.to(self.device)
+
+    @torch.no_grad()
+    def set_render_mesh(self, vertices: torch.Tensor, triangles: torch.Tensor) -> None:
+        vertices = vertices.contiguous()
+        triangles = triangles.contiguous()
+        normals = compute_vertex_normals(vertices, triangles)
+        self.wtracer.build_bvh(vertices, triangles)
+
+        self.vertices = vertices
+        self.triangles = triangles
+        self.normals = normals
+
     def switch_to_render_mode(self):
         if self.render_mode:
             return
-        
-        if self.surface_path is None:
-            self.vertices, self.triangles = generate_mesh(self.conf.surface.bounds, self.conf.surface.step / 2**self.recursive_iter)
-            self.vertices, self.triangles = self.vertices.to(self.device), self.triangles.to(self.device)
-            self.vertices = self.query_network(self.vertices, requires_grad=False)
-        else:
-            self.vertices, self.triangles = self.load_geometry(self.surface_path)
 
-        self.normals = compute_vertex_normals(self.vertices, self.triangles)
-        self.wtracer.build_bvh(self.vertices, self.triangles)
+        if self.surface_path is None:
+            vertices, triangles = self.make_trained_mesh()
+        else:
+            vertices, triangles = self.load_geometry(self.surface_path)
+
+        self.set_render_mesh(vertices, triangles)
         self.render_mode = True
 
     def save_geometry(self, path):

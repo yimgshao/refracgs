@@ -45,6 +45,7 @@ from threedgrut.export.usdz_exporter import USDZExporter
 from threedgrut.export.colmap_pcd_exporter import ColmapPCDExporter
 from threedgrut.model.losses import ssim
 from threedgrut.model.model import MixtureOfGaussians
+from threedgrut.model.surface.height_field import HeightFieldSurface
 from threedgrut.render import Renderer
 from threedgrut.strategy.base import BaseStrategy
 from threedgrut.utils.gui import GUI
@@ -1057,6 +1058,41 @@ class Trainer3DGRUT:
             image=image,
         )
 
+    def process_water_editor_once(self, surface: HeightFieldSurface) -> None:
+        viewer = self.viewer
+        if viewer is None:
+            return
+
+        command = viewer.pop_water_command()
+        if command is None:
+            return
+        if command.kind == "download":
+            viewer.send_trained_water_ply(command.client_id)
+            return
+        if command.kind == "reset":
+            vertices, triangles = surface.make_trained_mesh()
+            source = "trained water surface"
+        else:
+            try:
+                with viewer.uploaded_water_path(command.content) as path:
+                    vertices, triangles = surface.load_geometry(path)
+                if vertices.numel() == 0 or triangles.numel() == 0:
+                    raise ValueError("The PLY does not contain a triangle mesh.")
+                if not torch.isfinite(vertices).all():
+                    raise ValueError("The PLY contains non-finite vertex coordinates.")
+                if triangles.min() < 0 or triangles.max() >= vertices.shape[0]:
+                    raise ValueError("The PLY contains an out-of-range face index.")
+            except (OSError, ValueError) as error:
+                viewer.set_water_status(f"Upload failed: {error}")
+                return
+            source = command.filename
+
+        surface.set_render_mesh(vertices, triangles)
+        viewer.set_water_status(
+            f"Using {source} ({len(vertices):,} vertices, {len(triangles):,} triangles)",
+            refresh=True,
+        )
+
     @torch.no_grad()
     def run_viewer_after_training(self) -> None:
         if self.viewer is None:
@@ -1066,7 +1102,10 @@ class Trainer3DGRUT:
 
         if not self.conf.test_last:
             self.model.build_acc()
-        self.model.surface.switch_to_render_mode()
+        surface = self.model.surface
+        surface.switch_to_render_mode()
+        if isinstance(surface, HeightFieldSurface):
+            self.viewer.enable_water_editor(surface.save_geometry)
 
         logger.info(
             "Viewer ready in inference mode. "
@@ -1074,5 +1113,7 @@ class Trainer3DGRUT:
         )
 
         while True:
+            if isinstance(surface, HeightFieldSurface):
+                self.process_water_editor_once(surface)
             self.render_viewer_once()
             time.sleep(0.01)
