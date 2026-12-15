@@ -12,7 +12,7 @@ from tempfile import mkdtemp
 
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_CONFIG = "apps/refracgs_synthetic_30view.yaml"
+DEFAULT_CONFIG = "apps/test.yaml"
 SPLITS = ("train", "test", "val")
 
 

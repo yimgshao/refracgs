@@ -27,7 +27,7 @@ training_mode: "normal"
 enable_frame_timings: false
 
 viewer:
-  enabled: false
+  enabled: true
   host: "127.0.0.1"
   port: 8080
   default_fps: 10
