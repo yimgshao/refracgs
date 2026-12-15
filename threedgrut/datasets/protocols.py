@@ -32,6 +32,7 @@ class Batch:
     intrinsics: Optional[list] = None
     intrinsics_OpenCVPinholeCameraModelParameters: Optional[dict] = None
     intrinsics_OpenCVFisheyeCameraModelParameters: Optional[dict] = None
+    time: Optional[torch.Tensor] = None  # [B], normalized capture time
 
     def __post_init__(self):
         batch_size = self.T_to_world.shape[0]
@@ -56,6 +57,10 @@ class Batch:
             assert (
                 len(self.intrinsics) == 4
             ), "intrinsics must have 4 elements [fx, fy, cx, cy]"
+        if self.time is not None:
+            assert (
+                self.time.shape == (batch_size,)
+            ), f"Batch.time must have shape [{batch_size}]"
 
 
 class BoundedMultiViewDataset(Protocol):

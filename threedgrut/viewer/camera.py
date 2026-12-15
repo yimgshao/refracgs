@@ -14,6 +14,8 @@ from threedgrut.viewer.server import RenderRequest
 def make_viewer_batch(
     request: RenderRequest,
     device: torch.device | str,
+    *,
+    capture_time: float = 0.0
 ) -> Batch:
     """
     Generate rays from viser camera
@@ -93,4 +95,5 @@ def make_viewer_batch(
         rays_dir=rays_dir,
         T_to_world=T_to_world,
         intrinsics=[fx, fy, cx, cy],
+        time=torch.tensor([capture_time], device=device, dtype=torch.float32)
     )

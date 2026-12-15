@@ -35,7 +35,14 @@ from .utils import create_camera_visualization, get_center_and_diag, get_worker_
 
 class NeRFDataset(Dataset, BoundedMultiViewDataset, DatasetVisualization):
     def __init__(
-        self, path, device="cuda", split="train", ray_jitter=None, bg_color=None, requires_neighbor=True
+        self,
+        path,
+        device="cuda",
+        split="train",
+        ray_jitter=None,
+        bg_color=None,
+        requires_neighbor=True,
+        require_time=False
     ):
         self.root_dir = path
         self.device = device
@@ -43,6 +50,7 @@ class NeRFDataset(Dataset, BoundedMultiViewDataset, DatasetVisualization):
         self.ray_jitter = ray_jitter
         self.bg_color = bg_color
         self.requires_neighbor = requires_neighbor
+        self.require_time = require_time
 
         # Cache for per-worker GPU tensors (thread-local storage)
         self._worker_gpu_cache = {}
@@ -145,6 +153,21 @@ class NeRFDataset(Dataset, BoundedMultiViewDataset, DatasetVisualization):
                 os.path.join(self.root_dir, f"transforms_{split}.json"), "r"
             ) as f:
                 frames = json.load(f)["frames"]
+
+        
+        has_time = ["time" in frame for frame in frames]
+        if (self.require_time or any(has_time)) and not all(has_time):
+            raise ValueError(f"Missing time in {self.root_dir}, split {split}")
+
+        self.times = None
+        if any(has_time):
+            times = []
+            for frame in frames:
+                value = frame["time"]
+                if type(value) not in (int, float) or not 0.0 <= value <= 1.0:
+                    raise ValueError(f"Invalid time in {frame['file_path']}: {value!r}")
+                times.append(value)
+            self.times = np.asarray(times, dtype=np.float32)
 
         cam_centers = []
         for frame in logger.track(
@@ -268,6 +291,9 @@ class NeRFDataset(Dataset, BoundedMultiViewDataset, DatasetVisualization):
             )
             output_dict["mask"] = mask
 
+        if self.times is not None:
+            output_dict["time"] = torch.tensor(self.times[idx], dtype=torch.float32)
+
         return output_dict
 
     def get_gpu_batch_with_intrinsics(self, batch):
@@ -293,6 +319,9 @@ class NeRFDataset(Dataset, BoundedMultiViewDataset, DatasetVisualization):
             mask = batch["mask"][0].to(self.device, non_blocking=True) / 255.0
             mask = (mask > 0.5).to(torch.float32)
             sample["mask"] = mask
+
+        if "time" in batch:
+            sample["time"] = batch["time"].to(self.device, non_blocking=True)
 
         return Batch(**sample)
 

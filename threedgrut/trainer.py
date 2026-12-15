@@ -322,6 +322,7 @@ class Trainer3DGRUT:
                 conf.viewer.default_jpeg_quality
             ),
             max_width=conf.viewer.max_width,
+            dynamic_surface=getattr(self.model.surface, "dynamic", False),
         )
 
     def init_metrics(self):
@@ -1032,6 +1033,7 @@ class Trainer3DGRUT:
         viewer_batch = make_viewer_batch(
             request=request,
             device=self.device,
+            capture_time=request.capture_time,
         )
 
         outputs = self.model(
@@ -1104,7 +1106,8 @@ class Trainer3DGRUT:
             self.model.build_acc()
         surface = self.model.surface
         surface.switch_to_render_mode()
-        if isinstance(surface, HeightFieldSurface):
+        edit_static_water = isinstance(surface, HeightFieldSurface) and not surface.dynamic
+        if edit_static_water:
             self.viewer.enable_water_editor(surface.save_geometry)
 
         logger.info(
@@ -1113,7 +1116,7 @@ class Trainer3DGRUT:
         )
 
         while True:
-            if isinstance(surface, HeightFieldSurface):
+            if edit_static_water:
                 self.process_water_editor_once(surface)
             self.render_viewer_once()
             time.sleep(0.01)

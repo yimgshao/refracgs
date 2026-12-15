@@ -680,7 +680,14 @@ class MixtureOfGaussians(torch.nn.Module, ExportableModel):
 
         # Transform batch from camera space to world space
         rays_ori_world, rays_dir_world = camera_to_world(batch.rays_ori, batch.rays_dir, batch.T_to_world)
-        batch_world = Batch(rays_ori_world, rays_dir_world, batch.T_to_world, batch.rgb_gt, intrinsics=batch.intrinsics)
+        batch_world = Batch(
+            rays_ori_world,
+            rays_dir_world,
+            batch.T_to_world,
+            batch.rgb_gt,
+            intrinsics=batch.intrinsics,
+            time=batch.time
+        )
 
         refrac_timer = None
         if measure_timing and not remove_surface and surface_visualization is None:
@@ -725,7 +732,8 @@ class MixtureOfGaussians(torch.nn.Module, ExportableModel):
                 ),
                 batch.T_to_world,
                 batch.rgb_gt,
-                intrinsics=batch.intrinsics
+                intrinsics=batch.intrinsics,
+                time=batch.time
             )
 
         if refrac_timer is not None:

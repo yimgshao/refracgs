@@ -18,6 +18,7 @@
 # Description: Add render train mode and export water surface geometry while rendering
 
 import os
+import json
 from pathlib import Path
 import time
 
@@ -229,9 +230,15 @@ class Renderer:
             os.makedirs(output_path_gt, exist_ok=True)
 
         # save water surface geometry
-        output_path_surface = os.path.join(self.out_dir, f"ours_{int(self.global_step)}", "surface")
+        output_path_surface = os.path.join(
+            self.out_dir, f"ours_{int(self.global_step)}", "surface"
+        )
         os.makedirs(output_path_surface, exist_ok=True)
-        self.model.surface.save_geometry(os.path.join(output_path_surface, 'water_surface.ply'))
+        surface = self.model.surface
+        if getattr(surface, "dynamic", False):
+            self.export_dynamic_water_surfaces(surface, output_path_surface)
+        else:
+            surface.save_geometry(os.path.join(output_path_surface, "water_surface.ply"))
 
         psnr = []
         ssim = []
@@ -645,3 +652,30 @@ class Renderer:
         print("num vertices post {}".format(len(mesh_0.vertices)))
         return mesh_0
 
+    def export_dynamic_water_surfaces(self, surface, output_dir):
+        if self.conf.dataset.type != "nerf":
+            raise ValueError("Dynamic water export requires NeRF frame metadata")
+
+        dataset_root = Path(self.conf.path)
+        capture_times = set()
+        for split in ("train", "test"):
+            metadata_path = dataset_root / f"transforms_{split}.json"
+            with metadata_path.open(encoding="utf-8") as metadata:
+                split_frames = json.load(metadata)["frames"]
+
+            for index, frame in enumerate(split_frames):
+                time = frame.get("time")
+                if type(time) not in (int, float) or not 0.0 <= time <= 1.0:
+                    raise ValueError(f"Invalid time in {metadata_path}, frame {index}: {time!r}")
+
+                capture_times.add(float(np.float32(time)))
+
+        if not capture_times:
+            raise ValueError(f"No train or test frames found in {dataset_root}")
+
+        for index, time in enumerate(sorted(capture_times)):
+            mesh_name = f"water_surface_{index:05d}.ply"
+            surface.save_geometry(
+                os.path.join(output_dir, mesh_name),
+                time=torch.tensor(time, dtype=torch.float32),
+            )
