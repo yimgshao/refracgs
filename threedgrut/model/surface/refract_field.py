@@ -6,16 +6,15 @@ import time
 from omegaconf import DictConfig
 
 from threedgrut.datasets.protocols import Batch
-from threedgrut.model.surface.base import BasicSurface
+from threedgrut.model.surface.base import BasicSurface, SurfaceHit
 from threedgrut.model.surface.utils import world_to_ndc, ndc_to_world
-from threedgrut.model.surface.utils import least_squares_normal, refract_rays, get_embedder
+from threedgrut.model.surface.utils import least_squares_normal, get_embedder
 
 
 class RefractFieldSurface(BasicSurface):
     """ Reimplement of NDC space MLP based water surface in NeRFrac """
     def __init__(self, conf: DictConfig, device='cuda'):
         super().__init__(conf=conf, device=device)
-        self.eta = conf.surface.eta
         self.init_depth = conf.surface.init_depth
         self.multires = conf.surface.network.multires
         self.intrinsics = None
@@ -35,7 +34,7 @@ class RefractFieldSurface(BasicSurface):
         # create network
         self._network = self.create_network(input_dims).to(self.device)
 
-    def forward(self, batch: Batch, iter: int, save_surface=False) -> Batch:
+    def forward(self, batch: Batch, iter: int, save_surface=False) -> SurfaceHit:
         # Save intrinsics for ndc space transform
         if self.intrinsics is None:
             self.intrinsics = batch.intrinsics
@@ -63,13 +62,18 @@ class RefractFieldSurface(BasicSurface):
             # save intersect points and normals if needed
             self.surface_points = xs_world.detach()
             self.surface_normals = xs_normals.detach()
-        
-        # Refract Rays
-        refracted_dir = refract_rays(world_dir, xs_normals, eta=self.eta)
 
-        batch.rays_ori, batch.rays_dir = xs_world, refracted_dir
+        # This model predicts an intersection for every input ray
+        hit_mask = torch.ones_like(
+            xs_world[..., :1],
+            dtype=torch.bool,
+        )
         
-        return batch
+        return SurfaceHit(
+            hit_mask=hit_mask,
+            position=xs_world,
+            normal=xs_normals,
+        )
     
     def create_network(self, in_dim):
         layers = []

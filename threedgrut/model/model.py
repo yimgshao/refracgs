@@ -22,7 +22,7 @@
 import gzip
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import msgpack
 import numpy as np
@@ -49,9 +49,12 @@ from threedgrut.utils.misc import (
 from threedgrut.utils.render import RGB2SH
 from threedgrut.optimizers import SelectiveAdam
 from threedgrut.utils.timer import CudaTimer
+from threedgrut.utils.vis_utils import blinn_phong_shading, normal_shading, point_light_position
 
 from threedgrut.model.surface import camera_to_world
 from threedgrut.model.surface import BasicSurface, RefractFieldSurface
+from threedgrut.model.surface.base import SurfaceHit
+from threedgrut.model.surface.utils import refract_rays
 
 class MixtureOfGaussians(torch.nn.Module, ExportableModel):
     """ """
@@ -200,6 +203,7 @@ class MixtureOfGaussians(torch.nn.Module, ExportableModel):
             raise ValueError(f"Unknown rendering method: {conf.render.method}")
         
         # Water Surface and Refraction Model
+        self.eta = conf.surface.eta
         if conf.surface.name == 'basic':
             self.surface = BasicSurface(conf)
         elif conf.surface.name == 'refract_field':
@@ -210,8 +214,7 @@ class MixtureOfGaussians(torch.nn.Module, ExportableModel):
         else:
             raise ValueError(f"Unknown surface name: {conf.surface.name}")
         
-        # record refraction time
-        self.refrac_timer = CudaTimer()
+        self.refrac_timer: CudaTimer | None = None
 
     @torch.no_grad()
     def build_acc(self, rebuild=True):
@@ -622,34 +625,120 @@ class MixtureOfGaussians(torch.nn.Module, ExportableModel):
         self.features_albedo.requires_grad = requires
         self.features_specular.requires_grad = requires
 
-    def forward(self, batch: Batch, train=False, frame_id=0, remove_surface=False) -> dict[str, torch.Tensor]:
+    def _shade_surface(
+        self,
+        hit: SurfaceHit,
+        ray_directions: torch.Tensor,
+        mode: Literal["mesh", "normals"],
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        valid_hit = (
+            hit.hit_mask
+            & torch.isfinite(hit.position).all(dim=-1, keepdim=True)
+            & torch.isfinite(hit.normal).all(dim=-1, keepdim=True)
+            & (torch.linalg.vector_norm(hit.normal, dim=-1, keepdim=True) > 1e-12)
+        )
+        normal = torch.where(valid_hit, hit.normal, 0.0)
+        if mode == "normals":
+            return valid_hit, normal_shading(normal)
+        else:
+            surface_conf = self.conf.surface
+            light_xyz = point_light_position(
+                position_ratios=(0.35, 0.25, 0.75),
+                bounds=surface_conf.get("bounds"),
+                surface_height=surface_conf.get("init_depth", 0.0),
+            )
+
+            position = torch.where(valid_hit, hit.position, 0.0)
+            light_position = position.new_tensor(light_xyz)
+            return valid_hit, blinn_phong_shading(normal, position, light_position, -ray_directions)
+
+    def forward(
+        self,
+        batch: Batch,
+        train=False,
+        frame_id=0,
+        remove_surface=False,
+        *,
+        surface_visualization: Literal["mesh", "normals"] | None = None,
+        measure_timing: bool = False,
+    ) -> dict[str, torch.Tensor]:
         """
         Args:
             batch: a Batch structure containing the input data
             train: a boolean indicating whether the model is in training mode
             frame_id: an integer indicating the frame id (default is 0)
+            remove_surface: bypass the water surface
+            surface_visualization: shade surface hits in mesh or normal colors
+            measure_timing: collect offline rendering timings for this frame
         Returns:
             A dictionary containing the output of the model
         """
+        if surface_visualization not in (None, "mesh", "normals"):
+            raise ValueError(f"Unknown surface visualization: {surface_visualization}")
+        if remove_surface and surface_visualization is not None:
+            raise ValueError("Surface visualization requires the water surface.")
+
         # Transform batch from camera space to world space
         rays_ori_world, rays_dir_world = camera_to_world(batch.rays_ori, batch.rays_dir, batch.T_to_world)
         batch_world = Batch(rays_ori_world, rays_dir_world, batch.T_to_world, batch.rgb_gt, intrinsics=batch.intrinsics)
 
-        refrac_time = -1
-        if not train:
-            self.refrac_timer.start()
+        refrac_timer = None
+        if measure_timing and not remove_surface and surface_visualization is None:
+            if self.refrac_timer is None:
+                self.refrac_timer = CudaTimer()
+            refrac_timer = self.refrac_timer
+            refrac_timer.start()
 
-        # Effect of refraction surface
         if not remove_surface:
-            batch_world = self.surface(batch_world, frame_id)
+            surface_hit = self.surface(batch_world, frame_id)
 
-        if not train:
-            self.refrac_timer.end()
-            refrac_time = self.refrac_timer.timing()
+        if surface_visualization is not None:
+            valid_hit, surface_rgb = self._shade_surface(surface_hit, rays_dir_world, surface_visualization)
+        elif not remove_surface:
+            # Use a finite placeholder normal for missed rays.
+            fallback_normal = torch.zeros_like(rays_dir_world)
+            fallback_normal[..., 2] = 1.0
+
+            normals = torch.where(
+                surface_hit.hit_mask,
+                surface_hit.normal,
+                fallback_normal,
+            )
+
+            refracted_dir = refract_rays(
+                rays_dir_world,
+                normals,
+                eta=self.eta,
+            )
+
+            # Preserve original rays wherever the surface was missed.
+            batch_world = Batch(
+                torch.where(
+                    surface_hit.hit_mask,
+                    surface_hit.position,
+                    rays_ori_world,
+                ),
+                torch.where(
+                    surface_hit.hit_mask,
+                    refracted_dir,
+                    rays_dir_world,
+                ),
+                batch.T_to_world,
+                batch.rgb_gt,
+                intrinsics=batch.intrinsics
+            )
+
+        if refrac_timer is not None:
+            refrac_timer.end()
 
         # Gaussian tracing
-        render_pkg = self.renderer.render(self, batch_world, train, frame_id)
-        render_pkg["refrac_time_ms"] = refrac_time
+        if measure_timing and isinstance(self.renderer, threedgrt_tracer.Tracer):
+            render_pkg = self.renderer.render(self, batch_world, train, frame_id, measure_timing=True)
+        else:
+            render_pkg = self.renderer.render(self, batch_world, train, frame_id)
+        if surface_visualization is not None:
+            render_pkg["pred_rgb"] = torch.where(valid_hit, surface_rgb, render_pkg["pred_rgb"])
+        render_pkg["refrac_time_ms"] = refrac_timer.timing() if refrac_timer is not None else -1
         return render_pkg
 
     def trace(self, rays_o, rays_d, T_to_world=None, remove_water=False):
@@ -661,6 +750,13 @@ class MixtureOfGaussians(torch.nn.Module, ExportableModel):
         T_to_world: torch.Tensor  # [B, 4, 4] transformation matrix from the ray space to the world space
         remove_water: bool  # whether to eliminate the influence of water on rays during rendering
         """
+
+        # Not supported yet
+        raise NotImplementedError(
+            "MixtureOfGaussians.trace() is not implemented for the updated surface interface. "
+            "Use model(batch, ...) instead."
+        )
+
         if T_to_world is not None:
             # Transform batch from camera space to world space
             rays_o, rays_d = camera_to_world(rays_o, rays_d, T_to_world)

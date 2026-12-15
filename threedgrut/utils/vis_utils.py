@@ -1,5 +1,8 @@
+from collections.abc import Sequence
+
 import numpy as np
 import torch
+import torch.nn.functional as F
 import matplotlib
 
 def compute_error_map(pred: torch.Tensor, gt: torch.Tensor, mode='l1', normalize=True, colormap='hot') -> torch.Tensor:
@@ -31,3 +34,58 @@ def compute_error_map(pred: torch.Tensor, gt: torch.Tensor, mode='l1', normalize
     error_map = torch.stack(error_map, dim=0)  # [B, H, W, 3]
 
     return error_map
+
+
+def point_light_position(
+    position_ratios: tuple[float, float, float],
+    *,
+    bounds: Sequence[float] | None = None,
+    surface_height: float = 0.0,
+) -> tuple[float, float, float]:
+    """Place a light at the given fractions of its XYZ intervals.
+
+    Surface bounds provide the X and Y intervals, with Z ranging one unit
+    above and below the initial surface height. Without bounds, all three
+    intervals are [-1, 1] in world coordinates.
+    """
+    x_ratio, y_ratio, z_ratio = position_ratios
+    if bounds is None:
+        bounds = (-1.0, 1.0, -1.0, 1.0)
+        surface_height = 0.0
+
+    x_min, x_max, y_min, y_max = bounds
+    return (
+        x_min + x_ratio * (x_max - x_min),
+        y_min + y_ratio * (y_max - y_min),
+        surface_height - 1.0 + z_ratio * 2.0,
+    )
+
+
+def blinn_phong_shading(
+    normal: torch.Tensor,
+    position: torch.Tensor,
+    light_position: torch.Tensor,
+    view_direction: torch.Tensor,
+) -> torch.Tensor:
+    """Shade white surfaces under a point light with Blinn-Phong lighting.
+
+    All vectors use world coordinates and have three components on the last
+    axis. The light position broadcasts over the surface positions, and
+    view_direction points from each surface position toward the viewer.
+    """
+    normal = F.normalize(normal, dim=-1)
+    light_dir = F.normalize(light_position - position, dim=-1)
+    view_dir = F.normalize(view_direction, dim=-1)
+    halfway_dir = F.normalize(light_dir + view_dir, dim=-1)
+
+    diffuse = (normal * light_dir).sum(dim=-1, keepdim=True).clamp(0.0, 1.0)
+    specular = (normal * halfway_dir).sum(dim=-1, keepdim=True).clamp(0.0, 1.0).pow(32)
+    specular = torch.where(diffuse > 0.0, specular, 0.0)
+    intensity = (0.3 + 0.65 * diffuse + 0.05 * specular).clamp(0.0, 1.0)
+    return intensity.expand_as(normal)
+
+
+def normal_shading(normal: torch.Tensor) -> torch.Tensor:
+    """Map world-space normal components on the last axis to RGB in [0, 1]."""
+    normal = F.normalize(normal, dim=-1)
+    return (0.5 * (normal + 1.0)).clamp(0.0, 1.0)

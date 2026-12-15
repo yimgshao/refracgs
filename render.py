@@ -39,7 +39,8 @@ if __name__ == "__main__":
                         save_gt=args.save_gt,
                         computes_extra_metrics=args.compute_extra_metrics,
                         mode=args.mode,
-                        surface=args.surface)
+                        surface=args.surface,
+                        measure_timing=args.mode != "mesh")
 
     if args.mode == 'mesh':
         renderer.render_mesh()

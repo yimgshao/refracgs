@@ -12,6 +12,7 @@ results/
 wandb/
 extra_info/
 grid_search/
+logs/
 
 # --- Checkpoints & large artifacts ---
 *.pt

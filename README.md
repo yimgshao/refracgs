@@ -101,7 +101,13 @@ CUDA_VISIBLE_DEVICES=<gpu> python render.py --checkpoint <checkpoint> --out-dir 
 CUDA_VISIBLE_DEVICES=0 python render.py --checkpoint runs/real_plant/real_plant-xxxx_xxxxxx/ckpt_last.pt --out-dir outputs
 ```
 
-## 5. Citations
+## 5. Viewer
+
+The RefracGS viewer lets you interactively explore a scene during and after training. It supports inspecting the water surface geometry, exporting the trained water surface as a PLY mesh, viewing the scene without water, and editing the water surface by uploading a modified PLY. To enable the viewer, add `viewer.enabled=true` to your training command.
+
+![RefracGS Viewer showing the rendered scene and water surface controls](assets/viewer.png)
+
+## 6. Citations
 ```bash
 @inproceedings{shao2026refracgs,
     title     = {RefracGS: Novel View Synthesis Through Refractive Water Surfaces with 3D Gaussian Ray Tracing},
@@ -111,5 +117,5 @@ CUDA_VISIBLE_DEVICES=0 python render.py --checkpoint runs/real_plant/real_plant-
 }
 ```
 
-## 6. Acknowledgements
+## 7. Acknowledgements
 Special thanks to the [NVIDIA 3DGRUT project](https://github.com/nv-tlabs/3dgrut) for providing their open-source codebase, and the [NeRFrac](https://github.com/Yifever20002/NeRFrac) authors for their public dataset. We also want to thank Ashley ([@Ashleyyyyy663](https://github.com/Ashleyyyyy663)) for helping us prepare the RefracGS dataset and set up the project webpage.

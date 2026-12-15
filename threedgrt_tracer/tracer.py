@@ -202,7 +202,7 @@ class Tracer:
             self.conf.render.enable_hitcounts,
         )
 
-        self.frame_timer = CudaTimer() if self.conf.render.enable_kernel_timings else None
+        self.frame_timer: CudaTimer | None = None
         self.timings = {}
 
     def build_acc(self, gaussians, rebuild=True):
@@ -225,12 +225,20 @@ class Tracer:
             )
             self.num_update_bvh = 0 if rebuild_bvh else self.num_update_bvh + 1
 
-    def render(self, gaussians, gpu_batch: Batch, train=False, frame_id=0):
+    def render(self, gaussians, gpu_batch: Batch, train=False, frame_id=0, *, measure_timing=False):
+        frame_timer = None
+        if measure_timing:
+            if self.frame_timer is None:
+                self.frame_timer = CudaTimer()
+            frame_timer = self.frame_timer
+        else:
+            self.timings.pop("forward_render", None)
+
         num_gaussians = gaussians.num_gaussians
         with torch.cuda.nvtx.range(f"model.forward({num_gaussians} gaussians)"):
     
-            if self.frame_timer is not None:
-                self.frame_timer.start()
+            if frame_timer is not None:
+                frame_timer.start()
     
             (pred_rgb, pred_opacity, pred_dist, pred_normals, hits_count, mog_visibility) = Tracer._Autograd.apply(
                 self.tracer_wrapper,
@@ -248,15 +256,17 @@ class Tracer:
                 self.conf.render.min_transmittance,
             )
 
-            if self.frame_timer is not None:
-                self.frame_timer.end()
+            if frame_timer is not None:
+                frame_timer.end()
 
             pred_rgb, pred_opacity = gaussians.background(
                 gpu_batch.T_to_world.contiguous(), gpu_batch.rays_dir.contiguous(), pred_rgb, pred_opacity, train
             )
         
-        if self.frame_timer is not None:
-            self.timings["forward_render"] = self.frame_timer.timing()
+        render_time_ms = 0.0
+        if frame_timer is not None:
+            render_time_ms = frame_timer.timing()
+            self.timings["forward_render"] = render_time_ms
 
         return {
             "pred_rgb": pred_rgb,
@@ -264,6 +274,6 @@ class Tracer:
             "pred_dist": pred_dist,
             "pred_normals": torch.nn.functional.normalize(pred_normals, dim=3),
             "hits_count": hits_count,
-            "render_time_ms": self.frame_timer.timing() if self.frame_timer is not None else 0.0,
+            "render_time_ms": render_time_ms,
             "mog_visibility": mog_visibility,
         }
